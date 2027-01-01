@@ -1,1 +1,1 @@
-web: python3 -m streamlit run lpcvd_simulator.py --server.port=8080 --server.address=0.0.0.0 --server.headless=true --server.enableCORS=false --server.enableXsrfProtection=false --browser.gatherUsageStats=false
+web: python3 -m streamlit run lpcvd_simulator.py --global.developmentMode=false --server.port=8080 --server.address=0.0.0.0 --server.headless=true --server.enableCORS=false --server.enableXsrfProtection=false --browser.gatherUsageStats=false
