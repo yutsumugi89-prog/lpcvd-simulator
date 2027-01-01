@@ -500,7 +500,202 @@ with sc2:
     st.plotly_chart(fig_sc_p, use_container_width=True)
 
 # ---------------------------------------------------------
-# 8. 学習データ確認用
+# 8. 実測データとの答え合わせ（検証比較：手入力 & CSV）
+# ---------------------------------------------------------
+st.subheader("実測データとの答え合わせ（予測 vs 新規実測）")
+st.caption("シミュレーション条件で実際に炉を流した測定結果を入力・アップロードし、予測値とのズレを確認できます。")
+
+def _plot_compare_lines(pred_thk, act_thk, pred_p, act_p, label_suffix=""):
+    fig_cmp = make_subplots(
+        rows=1,
+        cols=2,
+        subplot_titles=(
+            f"膜厚 比較 (nm){label_suffix}",
+            f"P濃度 比較 (/cm³){label_suffix}",
+        ),
+    )
+    fig_cmp.add_trace(
+        go.Scatter(
+            x=SLOTS, y=pred_thk, mode="lines+markers", name="膜厚 予測",
+            line=dict(color="#1f77b4", width=3), marker=dict(size=8),
+        ),
+        row=1, col=1,
+    )
+    fig_cmp.add_trace(
+        go.Scatter(
+            x=SLOTS, y=act_thk, mode="lines+markers", name="膜厚 実測",
+            line=dict(color="#d62728", width=2.5, dash="dash"), marker=dict(size=8, symbol="diamond"),
+        ),
+        row=1, col=1,
+    )
+    fig_cmp.add_trace(
+        go.Scatter(
+            x=SLOTS, y=pred_p, mode="lines+markers", name="P濃度 予測",
+            line=dict(color="#2ca02c", width=3), marker=dict(size=8),
+        ),
+        row=1, col=2,
+    )
+    fig_cmp.add_trace(
+        go.Scatter(
+            x=SLOTS, y=act_p, mode="lines+markers", name="P濃度 実測",
+            line=dict(color="#ff7f0e", width=2.5, dash="dash"), marker=dict(size=8, symbol="diamond"),
+        ),
+        row=1, col=2,
+    )
+    fig_cmp.update_layout(height=360, template="plotly_white", legend=dict(orientation="h", y=1.18))
+    st.plotly_chart(fig_cmp, use_container_width=True)
+
+cmp_mode = st.radio(
+    "実測データの入力方法",
+    ["手入力で比較（現在のレシピ条件）", "検証用CSVをアップロードして比較"],
+    horizontal=True,
+    key="cmp_mode_radio",
+)
+
+if cmp_mode == "手入力で比較（現在のレシピ条件）":
+    if st.button("現在の予測値を実測欄にコピー", key="copy_pred_btn"):
+        for i, s in enumerate(SLOTS):
+            st.session_state[f"act_thk_{s}"] = round(pred_thk_slot_mean[i], 1)
+            st.session_state[f"act_p_{s}"] = f"{pred_p_slot_mean[i]:.2e}"
+
+    st.caption("※ 比較対象の予測値は、上記グラフと同じ「膜厚: 十字13点平均 / P濃度: 3点平均」です。")
+    in_cols_t = st.columns(len(SLOTS))
+    act_thk_vals = []
+    for i, (s, c) in enumerate(zip(SLOTS, in_cols_t)):
+        k = f"act_thk_{s}"
+        if k not in st.session_state:
+            st.session_state[k] = round(pred_thk_slot_mean[i], 1)
+        val = c.number_input(f"膜厚 {s} [nm]", min_value=0.0, step=1.0, format="%.1f", key=k)
+        act_thk_vals.append(float(val))
+
+    in_cols_p = st.columns(len(SLOTS))
+    act_p_vals = []
+    p_parse_ok = True
+    for i, (s, c) in enumerate(zip(SLOTS, in_cols_p)):
+        k = f"act_p_{s}"
+        if k not in st.session_state:
+            st.session_state[k] = f"{pred_p_slot_mean[i]:.2e}"
+        raw = c.text_input(f"P濃度 {s} [/cm³]", key=k)
+        try:
+            pv = float(raw)
+            if pv <= 0:
+                raise ValueError()
+            act_p_vals.append(pv)
+        except ValueError:
+            p_parse_ok = False
+            act_p_vals.append(np.nan)
+
+    if not p_parse_ok:
+        st.error("P濃度は正の数値（例: 1.00e+20）で入力してください。")
+    else:
+        thk_diffs = [a - p for a, p in zip(act_thk_vals, pred_thk_slot_mean)]
+        thk_errs = [((a - p) / p * 100.0) if p != 0 else 0.0 for a, p in zip(act_thk_vals, pred_thk_slot_mean)]
+        p_diffs = [a - p for a, p in zip(act_p_vals, pred_p_slot_mean)]
+        p_errs = [((a - p) / p * 100.0) if p != 0 else 0.0 for a, p in zip(act_p_vals, pred_p_slot_mean)]
+
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("膜厚 MAE (nm)", f"{float(np.mean(np.abs(thk_diffs))):.2f}")
+        m2.metric("膜厚 平均誤差率 (%)", f"{float(np.mean(np.abs(thk_errs))):.2f}%")
+        m3.metric("P濃度 MAE (/cm³)", f"{float(np.mean(np.abs(p_diffs))):.2e}")
+        m4.metric("P濃度 平均誤差率 (%)", f"{float(np.mean(np.abs(p_errs))):.2f}%")
+
+        _plot_compare_lines(pred_thk_slot_mean, act_thk_vals, pred_p_slot_mean, act_p_vals)
+
+        cmp_rows = []
+        for i, s in enumerate(SLOTS):
+            cmp_rows.append({
+                "スロット": s,
+                "膜厚 予測 (nm)": round(pred_thk_slot_mean[i], 1),
+                "膜厚 実測 (nm)": round(act_thk_vals[i], 1),
+                "膜厚 差 (実測−予測)": round(thk_diffs[i], 1),
+                "膜厚 誤差 (%)": round(thk_errs[i], 2),
+                "P濃度 予測 (/cm³)": f"{pred_p_slot_mean[i]:.2e}",
+                "P濃度 実測 (/cm³)": f"{act_p_vals[i]:.2e}",
+                "P濃度 差 (実測−予測)": f"{p_diffs[i]:+.2e}",
+                "P濃度 誤差 (%)": round(p_errs[i], 2),
+            })
+        st.dataframe(pd.DataFrame(cmp_rows), use_container_width=True, hide_index=True)
+
+else:
+    val_file = st.file_uploader("検証用CSVをアップロード（学習用と同じ25列形式）", type=["csv"], key="val_csv_uploader")
+    if val_file is None:
+        st.info("実炉で取得した検証用CSVをアップロードすると、各行・各スロットの予測値との差を自動計算します。")
+    else:
+        v_raw = pd.read_csv(val_file)
+        if "入力パラメータ1" in v_raw.columns:
+            val_file.seek(0)
+            v_raw = pd.read_csv(val_file, header=1)
+        v_raw = v_raw.rename(columns={"膜厚_TC1[nm]": "膜厚_T-C1[nm]"})
+        v_df = v_raw.dropna(axis=1, how="all").dropna(subset=FEATURE_COLS).reset_index(drop=True)
+        v_missing = [c for c in FEATURE_COLS + THK_COLS + P_COLS if c not in v_df.columns]
+        if v_missing:
+            st.error(f"検証用CSVに以下の列が見つかりません: {v_missing}")
+        elif len(v_df) == 0:
+            st.error("検証用CSVに有効なデータ行がありません。")
+        else:
+            X_val = v_df[FEATURE_COLS]
+            export_df = v_df[FEATURE_COLS].copy()
+            slot_summary = []
+            mean_pred_t, mean_act_t, mean_pred_p, mean_act_p = [], [], [], []
+            all_t_abs, all_t_sq, all_p_ape = [], [], []
+
+            for slot, tc, pc in zip(SLOTS, THK_COLS, P_COLS):
+                yt = v_df[tc].astype(float).to_numpy()
+                yp = models_thk[tc].predict(X_val)
+                dt = yt - yp
+                et = np.where(yp != 0, (dt / yp) * 100.0, 0.0)
+
+                y_p_t = v_df[pc].astype(float).to_numpy()
+                y_p_p = 10.0 ** models_logp[pc].predict(X_val)
+                dp = y_p_t - y_p_p
+                ep = np.where(y_p_p != 0, (dp / y_p_p) * 100.0, 0.0)
+
+                mean_pred_t.append(float(np.mean(yp)))
+                mean_act_t.append(float(np.mean(yt)))
+                mean_pred_p.append(float(np.mean(y_p_p)))
+                mean_act_p.append(float(np.mean(y_p_t)))
+
+                all_t_abs.extend(np.abs(dt).tolist())
+                all_t_sq.extend((dt ** 2).tolist())
+                all_p_ape.extend(np.abs(ep).tolist())
+
+                slot_summary.append({
+                    "スロット": slot,
+                    "膜厚 平均差 (実測−予測, nm)": round(float(np.mean(dt)), 2),
+                    "膜厚 MAE (nm)": round(float(np.mean(np.abs(dt))), 2),
+                    "膜厚 RMSE (nm)": round(float(np.sqrt(np.mean(dt ** 2))), 2),
+                    "膜厚 平均誤差 (%)": round(float(np.mean(np.abs(et))), 2),
+                    "P濃度 平均誤差 (%)": round(float(np.mean(np.abs(ep))), 2),
+                })
+
+                export_df[f"膜厚_{slot}_実測"] = np.round(yt, 1)
+                export_df[f"膜厚_{slot}_予測"] = np.round(yp, 1)
+                export_df[f"膜厚_{slot}_差"] = np.round(dt, 1)
+                export_df[f"P濃度_{slot}_実測"] = y_p_t
+                export_df[f"P濃度_{slot}_予測"] = y_p_p
+                export_df[f"P濃度_{slot}_誤差%"] = np.round(ep, 2)
+
+            vm1, vm2, vm3, vm4 = st.columns(4)
+            vm1.metric("検証データ行数", f"{len(v_df)}")
+            vm2.metric("膜厚 MAE (nm)", f"{float(np.mean(all_t_abs)):.2f}")
+            vm3.metric("膜厚 RMSE (nm)", f"{float(np.sqrt(np.mean(all_t_sq))):.2f}")
+            vm4.metric("P濃度 平均誤差率 (%)", f"{float(np.mean(all_p_ape)):.2f}%")
+
+            _plot_compare_lines(mean_pred_t, mean_act_t, mean_pred_p, mean_act_p, label_suffix="（検証CSV平均）")
+            st.dataframe(pd.DataFrame(slot_summary), use_container_width=True, hide_index=True)
+
+            csv_bytes = export_df.to_csv(index=False).encode("utf-8-sig")
+            st.download_button(
+                label="検証結果（実測・予測・差分）をCSVでダウンロード",
+                data=csv_bytes,
+                file_name="lpcvd_verification_diff.csv",
+                mime="text/csv",
+            )
+            with st.expander("行ごとの詳細比較を表示"):
+                st.dataframe(export_df)
+
+# ---------------------------------------------------------
+# 9. 学習データ確認用
 # ---------------------------------------------------------
 with st.expander("学習に使用しているデータ一覧を表示"):
     st.dataframe(df)
