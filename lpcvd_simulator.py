@@ -2,7 +2,9 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 from sklearn.preprocessing import PolynomialFeatures, StandardScaler
-from sklearn.linear_model import Ridge
+from sklearn.linear_model import Ridge, RidgeCV
+from sklearn.model_selection import KFold
+from sklearn.metrics import r2_score, mean_squared_error
 from sklearn.pipeline import make_pipeline
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -109,31 +111,104 @@ if missing:
     st.stop()
 
 # ---------------------------------------------------------
-# 2. モデル学習（P濃度はlog10変換して学習）
+# 2. モデル設定・学習（交差検証で α 自動調整 & 精度算出）
 # ---------------------------------------------------------
+ALPHA_CANDIDATES = [0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0]
+
+st.sidebar.header("2. モデル設定（Ridge 正則化）")
+auto_alpha = st.sidebar.checkbox("Ridge α を交差検証で自動調整", value=True)
+manual_alpha = st.sidebar.number_input(
+    "手動 Ridge α",
+    min_value=0.1,
+    max_value=200.0,
+    value=5.0,
+    step=0.5,
+    disabled=auto_alpha,
+)
+
 @st.cache_resource
-def train_models(data):
+def train_and_evaluate(data, use_auto_alpha=True, fixed_alpha=5.0):
     X = data[FEATURE_COLS]
+    n_samples = len(data)
+    n_splits = min(5, max(2, n_samples))
+    kf = KFold(n_splits=n_splits, shuffle=True, random_state=42)
+
     models_thk = {}
     models_logp = {}
+    metrics_thk = {}
+    metrics_p = {}
+
+    def _fit_eval(y_vals, is_log=False):
+        y_arr = np.asarray(y_vals, dtype=float)
+        if use_auto_alpha:
+            cv_pipe = make_pipeline(
+                StandardScaler(),
+                PolynomialFeatures(degree=2),
+                RidgeCV(alphas=ALPHA_CANDIDATES, cv=kf),
+            )
+            cv_pipe.fit(X, y_arr)
+            best_alpha = float(cv_pipe.named_steps["ridgecv"].alpha_)
+        else:
+            best_alpha = float(fixed_alpha)
+
+        # Out-of-fold (OOF) predictions for honest validation metrics & scatter plots
+        oof = np.zeros_like(y_arr, dtype=float)
+        for train_idx, val_idx in kf.split(X):
+            fold_pipe = make_pipeline(
+                StandardScaler(),
+                PolynomialFeatures(degree=2),
+                Ridge(alpha=best_alpha),
+            )
+            fold_pipe.fit(X.iloc[train_idx], y_arr[train_idx])
+            oof[val_idx] = fold_pipe.predict(X.iloc[val_idx])
+
+        r2 = float(r2_score(y_arr, oof))
+        rmse = float(np.sqrt(mean_squared_error(y_arr, oof)))
+
+        final_pipe = make_pipeline(
+            StandardScaler(),
+            PolynomialFeatures(degree=2),
+            Ridge(alpha=best_alpha),
+        )
+        final_pipe.fit(X, y_arr)
+
+        info = {
+            "alpha": best_alpha,
+            "r2": r2,
+            "rmse": rmse,
+            "y_true": y_arr,
+            "y_oof": oof,
+        }
+        if is_log:
+            y_real = 10.0 ** y_arr
+            oof_real = 10.0 ** oof
+            info["y_true_real"] = y_real
+            info["y_oof_real"] = oof_real
+            info["mape"] = float(np.mean(np.abs(oof_real - y_real) / np.maximum(y_real, 1e-12)) * 100.0)
+        return final_pipe, info
+
     for col in THK_COLS:
-        m = make_pipeline(StandardScaler(), PolynomialFeatures(degree=2), Ridge(alpha=5.0))
-        m.fit(X, data[col])
+        m, info = _fit_eval(data[col], is_log=False)
         models_thk[col] = m
+        metrics_thk[col] = info
+
     for col in P_COLS:
         # 桁の大きいP濃度は対数変換してから学習すると安定しやすい
         y_log = np.log10(np.clip(data[col].astype(float), 1e15, None))
-        m = make_pipeline(StandardScaler(), PolynomialFeatures(degree=2), Ridge(alpha=5.0))
-        m.fit(X, y_log)
+        m, info = _fit_eval(y_log, is_log=True)
         models_logp[col] = m
-    return models_thk, models_logp
+        metrics_p[col] = info
 
-models_thk, models_logp = train_models(df)
+    return models_thk, models_logp, metrics_thk, metrics_p, n_splits
+
+models_thk, models_logp, metrics_thk, metrics_p, cv_splits = train_and_evaluate(
+    df, use_auto_alpha=auto_alpha, fixed_alpha=manual_alpha
+)
 
 # ---------------------------------------------------------
 # 3. レシピ条件の入力（サイドバー）
 # ---------------------------------------------------------
-st.sidebar.header("2. レシピ条件の設定")
+st.sidebar.header("3. レシピ条件の設定")
 st.sidebar.caption("スライダー・数値入力（キーボード）のどちらからでも調整できます。")
 
 def make_slider(label, col_name, step=0.5):
@@ -338,7 +413,94 @@ with w2:
     st.plotly_chart(fig_map_p, use_container_width=True)
 
 # ---------------------------------------------------------
-# 7. 学習データ確認用
+# 7. モデル信頼性・精度検証（交差検証: 予測値 vs 実測値）
+# ---------------------------------------------------------
+st.subheader(f"モデル信頼性・精度検証（{cv_splits}分割交差検証）")
+
+avg_thk_r2 = float(np.mean([metrics_thk[c]["r2"] for c in THK_COLS]))
+avg_thk_rmse = float(np.mean([metrics_thk[c]["rmse"] for c in THK_COLS]))
+avg_p_r2 = float(np.mean([metrics_p[c]["r2"] for c in P_COLS]))
+avg_p_mape = float(np.mean([metrics_p[c]["mape"] for c in P_COLS]))
+
+v1, v2, v3, v4 = st.columns(4)
+v1.metric("膜厚 平均 R²", f"{avg_thk_r2:.3f}")
+v2.metric("膜厚 平均 RMSE (nm)", f"{avg_thk_rmse:.1f}")
+v3.metric("P濃度 平均 R² (log10)", f"{avg_p_r2:.3f}")
+v4.metric("P濃度 平均相対誤差 (%)", f"{avg_p_mape:.1f}%")
+
+if avg_thk_r2 < 0.7 or avg_p_r2 < 0.7:
+    st.warning("R² が 0.7 未満の項目があります。条件出しの判断に使う際は、テストウェハでの確認やデータ追加を推奨します。")
+
+val_rows = []
+for slot, tc, pc in zip(SLOTS, THK_COLS, P_COLS):
+    val_rows.append({
+        "スロット": slot,
+        "膜厚 最適α": metrics_thk[tc]["alpha"],
+        "膜厚 R²": round(metrics_thk[tc]["r2"], 3),
+        "膜厚 RMSE (nm)": round(metrics_thk[tc]["rmse"], 1),
+        "P濃度 最適α": metrics_p[pc]["alpha"],
+        "P濃度 R² (log10)": round(metrics_p[pc]["r2"], 3),
+        "P濃度 RMSE (log10)": round(metrics_p[pc]["rmse"], 3),
+        "P濃度 平均相対誤差 (%)": round(metrics_p[pc]["mape"], 1),
+    })
+st.dataframe(pd.DataFrame(val_rows), use_container_width=True, hide_index=True)
+
+val_slot = st.selectbox("予測値 vs 実測値を表示するスロット", SLOTS, index=0, key="val_slot_sel")
+mt = metrics_thk[f"膜厚_{val_slot}[nm]"]
+mp = metrics_p[f"P濃度_{val_slot}[/cm3]"]
+
+sc1, sc2 = st.columns(2)
+with sc1:
+    t_min = float(min(np.min(mt["y_true"]), np.min(mt["y_oof"])))
+    t_max = float(max(np.max(mt["y_true"]), np.max(mt["y_oof"])))
+    fig_sc_t = go.Figure()
+    fig_sc_t.add_trace(go.Scatter(
+        x=[t_min, t_max], y=[t_min, t_max],
+        mode="lines", name="理想線 (y=x)",
+        line=dict(color="gray", dash="dash", width=1.5),
+    ))
+    fig_sc_t.add_trace(go.Scatter(
+        x=mt["y_true"], y=mt["y_oof"],
+        mode="markers", name="交差検証予測",
+        marker=dict(color="#1f77b4", size=7, opacity=0.75),
+        text=[f"実測:{yt:.1f} nm<br>予測:{yp:.1f} nm" for yt, yp in zip(mt["y_true"], mt["y_oof"])],
+        hoverinfo="text",
+    ))
+    fig_sc_t.update_layout(
+        title=f"{val_slot} 膜厚: 実測 vs 予測 (R²={mt['r2']:.3f}, RMSE={mt['rmse']:.1f} nm)",
+        xaxis_title="実測値 (nm)", yaxis_title="交差検証 予測値 (nm)",
+        height=380, template="plotly_white", showlegend=False,
+    )
+    st.plotly_chart(fig_sc_t, use_container_width=True)
+
+with sc2:
+    p_true = mp["y_true_real"]
+    p_oof = mp["y_oof_real"]
+    p_min = float(min(np.min(p_true), np.min(p_oof)))
+    p_max = float(max(np.max(p_true), np.max(p_oof)))
+    fig_sc_p = go.Figure()
+    fig_sc_p.add_trace(go.Scatter(
+        x=[p_min, p_max], y=[p_min, p_max],
+        mode="lines", name="理想線 (y=x)",
+        line=dict(color="gray", dash="dash", width=1.5),
+    ))
+    fig_sc_p.add_trace(go.Scatter(
+        x=p_true, y=p_oof,
+        mode="markers", name="交差検証予測",
+        marker=dict(color="#2ca02c", size=7, opacity=0.75),
+        text=[f"実測:{yt:.2e} /cm³<br>予測:{yp:.2e} /cm³" for yt, yp in zip(p_true, p_oof)],
+        hoverinfo="text",
+    ))
+    fig_sc_p.update_layout(
+        title=f"{val_slot} P濃度: 実測 vs 予測 (R²={mp['r2']:.3f}, 誤差={mp['mape']:.1f}%)",
+        xaxis_title="実測値 (/cm³)", yaxis_title="交差検証 予測値 (/cm³)",
+        xaxis_type="log", yaxis_type="log",
+        height=380, template="plotly_white", showlegend=False,
+    )
+    st.plotly_chart(fig_sc_p, use_container_width=True)
+
+# ---------------------------------------------------------
+# 8. 学習データ確認用
 # ---------------------------------------------------------
 with st.expander("学習に使用しているデータ一覧を表示"):
     st.dataframe(df)
