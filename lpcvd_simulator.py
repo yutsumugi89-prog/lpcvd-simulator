@@ -134,12 +134,68 @@ models_thk, models_logp = train_models(df)
 # 3. レシピ条件の入力（サイドバー）
 # ---------------------------------------------------------
 st.sidebar.header("2. レシピ条件の設定")
+st.sidebar.caption("スライダー・数値入力（キーボード）のどちらからでも調整できます。")
 
 def make_slider(label, col_name, step=0.5):
     min_v, max_v, mean_v = float(df[col_name].min()), float(df[col_name].max()), float(df[col_name].mean())
     if min_v == max_v:
+        st.number_input(label, value=min_v, disabled=True, key=f"const_{col_name}")
         return min_v
-    return st.sidebar.slider(label, min_v, max_v, mean_v, step)
+
+    base_key = f"param_{col_name}"
+    slider_key = f"slider_{col_name}"
+    num_key = f"num_{col_name}"
+    fmt = "%.1f" if step >= 0.1 else "%.2f"
+
+    if base_key not in st.session_state:
+        st.session_state[base_key] = mean_v
+    val = float(np.clip(st.session_state[base_key], min_v, max_v))
+    st.session_state[base_key] = val
+
+    if slider_key not in st.session_state:
+        st.session_state[slider_key] = val
+    else:
+        st.session_state[slider_key] = float(np.clip(st.session_state[slider_key], min_v, max_v))
+
+    if num_key not in st.session_state:
+        st.session_state[num_key] = val
+    else:
+        st.session_state[num_key] = float(np.clip(st.session_state[num_key], min_v, max_v))
+
+    def _sync_from_slider():
+        v = float(st.session_state[slider_key])
+        st.session_state[base_key] = v
+        st.session_state[num_key] = v
+
+    def _sync_from_num():
+        v = float(st.session_state[num_key])
+        st.session_state[base_key] = v
+        st.session_state[slider_key] = v
+
+    st.markdown(f"**{label}**")
+    c_sl, c_num = st.columns([3, 2])
+    with c_sl:
+        st.slider(
+            label,
+            min_value=min_v,
+            max_value=max_v,
+            step=step,
+            key=slider_key,
+            on_change=_sync_from_slider,
+            label_visibility="collapsed",
+        )
+    with c_num:
+        st.number_input(
+            label,
+            min_value=min_v,
+            max_value=max_v,
+            step=step,
+            format=fmt,
+            key=num_key,
+            on_change=_sync_from_num,
+            label_visibility="collapsed",
+        )
+    return float(st.session_state[base_key])
 
 with st.sidebar.expander("ガス流量・圧力・時間", expanded=True):
     in_sih4 = make_slider("SiH4 [sccm]", "SiH4[sccm]", 5.0)
