@@ -215,28 +215,35 @@ with st.sidebar.expander("炉内温度プロファイル (5ゾーン)", expanded
 recipe_vals = [in_sih4, in_ph3_t, in_ph3_c, in_ph3_b, in_press, in_t_t, in_t_tc, in_t_c, in_t_cb, in_t_b, in_time]
 
 # ---------------------------------------------------------
-# 4. 予測実行（十字13点 & 面内グリッド）
+# 4. 予測実行（膜厚: 十字13点 / P濃度: 3点 / 面内グリッド）
 # ---------------------------------------------------------
-# 十字形13点: (0,0), (±49,0), (0,±49), (±98,0), (0,±98), (±147,0), (0,±147)
+# 膜厚用 十字形13点: (0,0), (±49,0), (0,±49), (±98,0), (0,±98), (±147,0), (0,±147)
 CROSS_XY_POINTS = [
     (0.0, 0.0),
     (49.0, 0.0), (-49.0, 0.0), (0.0, 49.0), (0.0, -49.0),
     (98.0, 0.0), (-98.0, 0.0), (0.0, 98.0), (0.0, -98.0),
     (147.0, 0.0), (-147.0, 0.0), (0.0, 147.0), (0.0, -147.0),
 ]
+# P濃度用 3点: (0,0), (0,49), (0,98)
+P_XY_POINTS = [
+    (0.0, 0.0),
+    (0.0, 49.0),
+    (0.0, 98.0),
+]
 cross_df = pd.DataFrame([recipe_vals + [x, y] for x, y in CROSS_XY_POINTS], columns=FEATURE_COLS)
+p_df = pd.DataFrame([recipe_vals + [x, y] for x, y in P_XY_POINTS], columns=FEATURE_COLS)
 
-# 各スロット×13点 = 計78点の予測値
+# 膜厚: 13点×6スロット = 計78点 / P濃度: 3点×6スロット = 計18点
 pred_thk_all = {c: models_thk[c].predict(cross_df) for c in THK_COLS}
-pred_p_all = {c: 10 ** models_logp[c].predict(cross_df) for c in P_COLS}
+pred_p_all = {c: 10 ** models_logp[c].predict(p_df) for c in P_COLS}
 
-# 各スロットの13点平均（棒グラフ用）
+# 各スロットの平均（棒グラフ用）
 pred_thk_slot_mean = [float(np.mean(pred_thk_all[c])) for c in THK_COLS]
 pred_p_slot_mean = [float(np.mean(pred_p_all[c])) for c in P_COLS]
 
-# 全78点（13点×6スロット）をまとめた配列（バッチ内KPI用）
+# バッチ内KPI用配列
 flat_thk_78 = np.concatenate([pred_thk_all[c] for c in THK_COLS])
-flat_p_78 = np.concatenate([pred_p_all[c] for c in P_COLS])
+flat_p_18 = np.concatenate([pred_p_all[c] for c in P_COLS])
 
 # 面内分布用グリッド作成（過去データのX, Y範囲から円形グリッドを生成）
 max_r = max(np.sqrt(df["X[mm]"]**2 + df["Y[mm]"]**2).max(), 100.0)
@@ -252,17 +259,17 @@ grid_df = pd.DataFrame([recipe_vals + [x, y] for x, y in zip(flat_x, flat_y)], c
 # ---------------------------------------------------------
 thk_mean = float(np.mean(flat_thk_78))
 thk_unif = float(((np.max(flat_thk_78) - np.min(flat_thk_78)) / (2 * thk_mean)) * 100) if thk_mean != 0 else 0.0
-p_mean = float(np.mean(flat_p_78))
-p_unif = float(((np.max(flat_p_78) - np.min(flat_p_78)) / (2 * p_mean)) * 100) if p_mean != 0 else 0.0
+p_mean = float(np.mean(flat_p_18))
+p_unif = float(((np.max(flat_p_18) - np.min(flat_p_18)) / (2 * p_mean)) * 100) if p_mean != 0 else 0.0
 
 k1, k2, k3, k4 = st.columns(4)
 k1.metric("バッチ内面内平均膜厚 (nm)", f"{thk_mean:.1f}")
 k2.metric("バッチ内 膜厚均一性 (±%)", f"±{thk_unif:.2f}%")
 k3.metric("バッチ内面内平均 P濃度 (/cm³)", f"{p_mean:.2e}")
 k4.metric("バッチ内 P濃度均一性 (±%)", f"±{p_unif:.2f}%")
-st.caption("※ 十字13点 (0,0), (±49,0), (0,±49), (±98,0), (0,±98), (±147,0), (0,±147) [mm] × 6スロット = 計78点の予測値から算出")
+st.caption("※ 膜厚: 十字13点 (0,0), (±49,0), (0,±49), (±98,0), (0,±98), (±147,0), (0,±147) [mm] × 6スロット = 計78点 ／ P濃度: 3点 (0,0), (0,49), (0,98) [mm] × 6スロット = 計18点")
 
-fig_slot = make_subplots(rows=1, cols=2, subplot_titles=("6スロット別 面内平均膜厚 (nm, 十字13点)", "6スロット別 面内平均P濃度 (/cm³, 十字13点)"))
+fig_slot = make_subplots(rows=1, cols=2, subplot_titles=("6スロット別 面内平均膜厚 (nm, 十字13点)", "6スロット別 面内平均P濃度 (/cm³, 3点)"))
 fig_slot.add_trace(
     go.Bar(x=SLOTS, y=pred_thk_slot_mean, text=[f"{v:.1f}" for v in pred_thk_slot_mean], textposition="auto", marker_color="#1f77b4"),
     row=1, col=1
