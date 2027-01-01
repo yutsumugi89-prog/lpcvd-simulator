@@ -1,0 +1,8 @@
+vendor/
+__pycache__/
+*.pyc
+.env*
+.venv/
+venv/
+.firebaserc
+.DS_Store
