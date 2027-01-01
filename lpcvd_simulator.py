@@ -245,11 +245,11 @@ pred_p_slot_mean = [float(np.mean(pred_p_all[c])) for c in P_COLS]
 flat_thk_78 = np.concatenate([pred_thk_all[c] for c in THK_COLS])
 flat_p_18 = np.concatenate([pred_p_all[c] for c in P_COLS])
 
-# 面内分布用グリッド作成（過去データのX, Y範囲から円形グリッドを生成）
-max_r = max(np.sqrt(df["X[mm]"]**2 + df["Y[mm]"]**2).max(), 100.0)
+# 面内分布用グリッド作成（半径150mmの円形グリッドを生成）
+max_r = 150.0
 grid_vals = np.linspace(-max_r, max_r, 17)
 gx, gy = np.meshgrid(grid_vals, grid_vals)
-mask = (gx**2 + gy**2) <= (max_r * 1.02)**2
+mask = (gx**2 + gy**2) <= max_r**2
 flat_x, flat_y = gx[mask], gy[mask]
 
 grid_df = pd.DataFrame([recipe_vals + [x, y] for x, y in zip(flat_x, flat_y)], columns=FEATURE_COLS)
