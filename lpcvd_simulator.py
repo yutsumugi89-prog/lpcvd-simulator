@@ -271,11 +271,27 @@ st.caption("※ 膜厚: 十字13点 (0,0), (±49,0), (0,±49), (±98,0), (0,±98
 
 fig_slot = make_subplots(rows=1, cols=2, subplot_titles=("6スロット別 面内平均膜厚 (nm, 十字13点)", "6スロット別 面内平均P濃度 (/cm³, 3点)"))
 fig_slot.add_trace(
-    go.Bar(x=SLOTS, y=pred_thk_slot_mean, text=[f"{v:.1f}" for v in pred_thk_slot_mean], textposition="auto", marker_color="#1f77b4"),
+    go.Scatter(
+        x=SLOTS,
+        y=pred_thk_slot_mean,
+        mode="lines+markers+text",
+        text=[f"{v:.1f}" for v in pred_thk_slot_mean],
+        textposition="top center",
+        line=dict(color="#1f77b4", width=3),
+        marker=dict(color="#1f77b4", size=9),
+    ),
     row=1, col=1
 )
 fig_slot.add_trace(
-    go.Bar(x=SLOTS, y=pred_p_slot_mean, text=[f"{v:.2e}" for v in pred_p_slot_mean], textposition="auto", marker_color="#2ca02c"),
+    go.Scatter(
+        x=SLOTS,
+        y=pred_p_slot_mean,
+        mode="lines+markers+text",
+        text=[f"{v:.2e}" for v in pred_p_slot_mean],
+        textposition="top center",
+        line=dict(color="#2ca02c", width=3),
+        marker=dict(color="#2ca02c", size=9),
+    ),
     row=1, col=2
 )
 fig_slot.update_layout(height=360, showlegend=False, template="plotly_white")
